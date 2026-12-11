@@ -1,0 +1,36 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: planner
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-local-demo-only}
+      POSTGRES_DB: planner
+    volumes:
+      - planner-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U planner"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/planner
+      DB_PASSWORD: ${DB_PASSWORD:-local-demo-only}
+      DEMO: ${DEMO:-true}
+      PLANNER_ACCOUNTS: ${PLANNER_ACCOUNTS:-}
+      PLANISWARE_URL: ${PLANISWARE_URL:-}
+      PLANISWARE_TOKEN: ${PLANISWARE_TOKEN:-}
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+volumes:
+  planner-data:
