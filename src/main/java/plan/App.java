@@ -34,6 +34,11 @@ public class App implements ApplicationRunner {
 
   final boolean demo = "true".equals(env("DEMO", "false"));
   final String endpoint = env("PLANISWARE_URL", "");
+  final boolean mock = MockPlanisware.enabled();
+
+  @org.springframework.beans.factory.annotation.Autowired
+  org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext web;
+
   final String host = env("APP_URL", "http://localhost:3000");
 
   public App(JdbcTemplate db, ObjectMapper json, MailSender mail) {
@@ -104,7 +109,9 @@ public class App implements ApplicationRunner {
         "user",
         user(h),
         "configured",
-        !endpoint.isBlank(),
+        !endpoint.isBlank() || mock,
+        "mock",
+        mock,
         "smtp",
         !demo && !env("SMTP_HOST", "").isEmpty());
   }
@@ -319,7 +326,14 @@ public class App implements ApplicationRunner {
       case "edit" -> {
         if (!s(p, "external").equals(s(d, "external"))) {
           for (var t : phases(p)) t.remove("slots");
-          p.remove(List.of("attempted", "synced", "syncError", "unmapped"));
+          p.remove(
+              List.of(
+                  "attempted",
+                  "synced",
+                  "syncError",
+                  "unmapped",
+                  "mockScenario",
+                  "lastMockScenario"));
         }
         copy(p, d, DETAILS);
         allow(u.manage(p));
@@ -459,8 +473,32 @@ public class App implements ApplicationRunner {
         if (s(d, "status").equals("Closed")) needed(d, "evidence");
         copy(a, d, "owner due cause status evidence");
       }
+      case "manual" -> {
+        allow(u.admin() && mock && p.has("mockScenario"));
+        for (var task : phases(p)) task.remove("slots");
+        p.remove(
+            List.of(
+                "mockScenario",
+                "lastMockScenario",
+                "attempted",
+                "synced",
+                "syncError",
+                "unmapped"));
+      }
       case "sync" -> {
         allow(u.admin());
+        if (mock) {
+          String mode = s(d, "scenario").isEmpty() ? "standard" : s(d, "scenario");
+          require(MockPlanisware.SCENARIOS.contains(mode), "Unknown sample scenario");
+          require(
+              s(p, "external").isBlank() || s(p, "external").equals(MockPlanisware.PROJECT),
+              "Set the sample project ID to ONBOARDING.");
+          require(
+              phases(p).stream().anyMatch(t -> s(t, "mapping").matches("WORK-[0-5]-[0-3]")),
+              "Map at least one sample work ID before syncing.");
+          p.put("external", MockPlanisware.PROJECT);
+          p.put("mockScenario", mode);
+        }
         p.put("attempted", Instant.now().toString());
         sync(p);
       }
@@ -472,25 +510,45 @@ public class App implements ApplicationRunner {
   }
 
   void sync(ObjectNode p) {
-    require(!endpoint.isBlank(), "Configure PLANISWARE_URL to enable sync");
+    require(mock || !endpoint.isBlank(), "Configure PLANISWARE_URL to enable sync");
     try {
       needed(p, "external");
+      String scenario = s(p, "mockScenario").isBlank() ? "standard" : s(p, "mockScenario");
+      if (mock)
+        require(
+            MockPlanisware.SCENARIOS.contains(scenario)
+                && MockPlanisware.PROJECT.equals(s(p, "external")),
+            "Invalid mock mapping");
       var uri =
-          URI.create(
-              endpoint.replace(
-                  "{project}",
-                  URLEncoder.encode(s(p, "external"), java.nio.charset.StandardCharsets.UTF_8)));
+          mock
+              ? URI.create(
+                  "http://127.0.0.1:"
+                      + web.getWebServer().getPort()
+                      + "/api/mock/planisware/projects/ONBOARDING/allocations?scenario="
+                      + scenario
+                      + "&start="
+                      + today(p))
+              : URI.create(
+                  endpoint.replace(
+                      "{project}",
+                      URLEncoder.encode(
+                          s(p, "external"), java.nio.charset.StandardCharsets.UTF_8)));
       require(
-          "https".equals(uri.getScheme()) || "localhost".equals(uri.getHost()), "HTTPS required");
-      var request =
-          HttpRequest.newBuilder(uri)
-              .timeout(Duration.ofSeconds(12))
-              .header("Authorization", "Bearer " + env("PLANISWARE_TOKEN", ""))
-              .build();
+          mock || "https".equals(uri.getScheme()) || "localhost".equals(uri.getHost()),
+          "HTTPS required");
+      var builder = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(12));
+      if (!mock) builder.header("Authorization", "Bearer " + env("PLANISWARE_TOKEN", ""));
+      var request = builder.build();
       var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
       require(response.statusCode() == 200, "Import failed");
       var payload = parse(response.body());
       require(payload.path("allocations").isArray(), "Missing allocations");
+      var allocations = rows(payload, "allocations");
+      Set<List<String>> uniqueRows = new HashSet<>();
+      for (var row : allocations) {
+        needed(row, "workId date resource");
+        require(uniqueRows.add(List.of(s(row, "workId"), s(row, "date"))), "Repeated work day");
+      }
       var trial = p.deepCopy();
       Set<String> seen = new HashSet<>();
       int gaps = 0;
@@ -499,7 +557,7 @@ public class App implements ApplicationRunner {
         var slots = t.putObject("slots");
         if (!mapping.isBlank()) {
           require(seen.add(mapping), "Duplicate mapping");
-          for (var a : rows(payload, "allocations"))
+          for (var a : allocations)
             if (mapping.equals(s(a, "workId"))) {
               needed(a, "resource date");
               var day = date(a, "date").toString();
@@ -516,11 +574,16 @@ public class App implements ApplicationRunner {
       p.set("services", trial.get("services"));
       p.put("synced", Instant.now().toString()).put("unmapped", gaps);
       p.remove("syncError");
+      if (mock) p.put("lastMockScenario", scenario);
+      else p.remove(List.of("lastMockScenario", "mockScenario"));
     } catch (Exception ex) {
       p.put(
           "syncError",
-          "Import failed. Last successful allocations retained. Check project mapping, credentials"
-              + " and dated rows.");
+          mock
+              ? "Mock import failed. Previous allocations retained. Select a valid scenario and"
+                  + " sync again."
+              : "Import failed. Last successful allocations retained. Check project mapping,"
+                  + " credentials and dated rows.");
     }
   }
 
@@ -641,7 +704,7 @@ public class App implements ApplicationRunner {
       var p = load(s(row, "id"));
       if (s(p, "state").equals("Complete")) continue;
       var old = p.deepCopy();
-      if (!endpoint.isBlank()
+      if (((!endpoint.isBlank() && !p.has("mockScenario")) || (mock && p.has("mockScenario")))
           && !s(p, "external").isBlank()
           && (!p.has("attempted")
               || Instant.parse(s(p, "attempted")).isBefore(Instant.now().minusSeconds(3600)))) {

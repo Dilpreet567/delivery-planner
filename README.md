@@ -72,3 +72,21 @@ In a second shell run `python tests/workflows.py` and `python tests/browser.py`.
 | UR13–16 | Phase progress, recovery actions, overdue trend and outbox |
 | UR17–18 | Portfolio, charts, revision history, CSV and browser print to PDF |
 | UR19 | Required and optional checklist, evidence links, reviews and completion checks |
+
+## Mock Planisware API
+
+With DEMO=true and PLANISWARE_URL unset, the Spring Boot server exposes synthetic data using Waypoint's allocation adapter contract. No tenant credentials are needed. These fixture routes do not replicate a specific vendor API version. They return 404 outside this mode.
+
+1. Open Customer onboarding, then Plan. Use the PMO demo account.
+2. Under Planisware allocations select a scenario and choose Sync now. The first sync sets the sample external project ID ONBOARDING. The same importer, schedule engine and audit history used by configured feeds run against the local HTTP response.
+3. Return to Overview to see the forecast. Click a phase to inspect dated allocations. Use manual capacity to remove the imported slots and stop mock refreshes. Sync again to restart.
+
+| GET endpoint | Response |
+| --- | --- |
+| /api/mock/planisware/projects | Project ID and scenario keys |
+| /api/mock/planisware/projects/ONBOARDING/work | 24 service and phase mappings with resource keys |
+| /api/mock/planisware/projects/ONBOARDING/allocations?scenario=standard&start=2027-01-04 | 12 weeks of weekday hours or percentages, starting on the supplied date. Defaults to today in UTC. |
+
+The standard scenario supplies Payments verification with 20 hours per week. Reduced supplies 10. Recovery restores full capacity for Payments and Account gateway verification. Missing omits WORK-2-2 so a required forecast becomes unavailable. Duplicate returns a repeated work day and outage returns HTTP 503. Both failures retain the last good snapshot. Query keys are standard, reduced, recovery, missing, duplicate and outage. Unknown projects return 404 and unknown scenarios return 400. The selected scenario persists across hourly refreshes until changed or reset. Use a separate database for live work. Never use real allocation credentials for this mock.
+
+For the integration regression test launch the built JAR on port 3101 with DEMO=true, PLANISWARE_URL unset and an empty disposable PostgreSQL database. Run `python tests/mock_planisware.py` against the freshly seeded project. The test changes the demo schedule and restores manual planning.

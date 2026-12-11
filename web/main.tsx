@@ -126,6 +126,7 @@ function App() {
     [filter, H] = useState("All services"),
     [zoom, Z] = useState("Weeks"),
     [scenario, R] = useState<any>(),
+    [mockMode, setMockMode] = useState("standard"),
     [kind, K] = useState("All"),
     [expanded, A] = useState("");
   const p = projects.find((x) => x.id === selected) || projects[0],
@@ -133,6 +134,10 @@ function App() {
     admin = u.role === "PMO",
     write = p?.editable && p.state !== "Complete",
     viewer = u.role === "Leadership" || p?.state === "Complete";
+  useEffect(
+    () => setMockMode(p?.mockScenario || "standard"),
+    [p?.id, p?.mockScenario],
+  );
   const services = (p?.services || []).filter((x) => !x.archived),
     tasks = services.flatMap((x) => x.tasks),
     docs = p?.docs || [],
@@ -1423,10 +1428,35 @@ function App() {
         <section className="card pad">
           <div className="head">
             <h2>Planisware allocations</h2>
+            {session.mock && admin && write && p.mockScenario && (
+              <button disabled={busy} onClick={() => run("manual", {})}>
+                Use manual capacity
+              </button>
+            )}
+            {session.mock && <Status s="Mock API" />}
+            {session.mock && admin && write && (
+              <label>
+                Scenario
+                <select
+                  aria-label="Allocation scenario"
+                  value={mockMode}
+                  onChange={(e) => setMockMode(e.target.value)}
+                >
+                  <option value="standard">Standard · 20h/week QA</option>
+                  <option value="reduced">Reduced · 10h/week QA</option>
+                  <option value="recovery">Recovery · 40h/week QA</option>
+                  <option value="missing">Missing Payments QA</option>
+                  <option value="duplicate">Duplicate record</option>
+                  <option value="outage">API outage (503)</option>
+                </select>
+              </label>
+            )}
             {admin && write && (
               <button
                 disabled={!session.configured || busy}
-                onClick={() => run("sync", {})}
+                onClick={() =>
+                  run("sync", session.mock ? { scenario: mockMode } : {})
+                }
               >
                 <RefreshCw size={15} />
                 Sync now
@@ -1441,6 +1471,39 @@ function App() {
                 : "Manual planning · Planisware connection not configured"}{" "}
             · {p.unmapped || 0} unmatched phases
           </p>
+          {session.mock && (
+            <>
+              <p>
+                Sample project ONBOARDING ·{" "}
+                <a
+                  href="/api/mock/planisware/projects/ONBOARDING/work"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Work IDs
+                </a>{" "}
+                ·{" "}
+                <a
+                  href={
+                    "/api/mock/planisware/projects/ONBOARDING/allocations?scenario=" +
+                    mockMode
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  View response
+                </a>
+              </p>
+              <p>
+                Sync replaces manual capacity with 12 weeks of sample
+                allocations. The selected scenario repeats hourly after sync.{" "}
+                {p.lastMockScenario &&
+                  "Last applied: " + p.lastMockScenario + ". "}
+                Forecast finish:{" "}
+                <b>{p.forecast ? date(p.forecast, true) : "Unavailable"}</b>
+              </p>
+            </>
+          )}
           {tasks
             .filter((t) => t.gap || (t.slots && !Object.keys(t.slots).length))
             .map((t) => (
