@@ -22,6 +22,7 @@ services:
     environment:
       DB_URL: jdbc:postgresql://db:5432/planner
       DB_PASSWORD: ${DB_PASSWORD:-local-demo-only}
+      ADOPT_LEGACY_SCHEMA: ${ADOPT_LEGACY_SCHEMA:-false}
       DEMO: ${DEMO:-true}
       PLANNER_ACCOUNTS: ${PLANNER_ACCOUNTS:-}
       PLANISWARE_URL: ${PLANISWARE_URL:-}

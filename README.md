@@ -30,9 +30,33 @@ DEMO=true java -jar target/delivery-planner-1.0.0.jar
 
 To work on the frontend separately use `cd web && npm run dev` with the backend on port 3000. For non-demo use set DEMO=false and supply PLANNER_ACCOUNTS as a JSON object keyed by exact login name. Each value has a role (PMO, PM, Leadership or Owner) and a password. Keep this development credential map out of version control. No accounts are supplied by default. Use a separate database from demo data. Replace this basic session login with organization-managed OIDC, add rate limiting and deploy behind TLS before production. PMO and Leadership see the portfolio. PMs manage their own projects. Explicit members, service owners and document assignees have project visibility. Names used for assignments must match account names.
 
+## Layers and transactions
+
+The Java packages live under src/main/java/plan.
+
+| Package | Responsibility |
+| --- | --- |
+| controller | HTTP routes, session lookup, request binding and API errors |
+| service | Permissions, project changes, phase and document workflows, scheduling jobs and mail dispatch |
+| domain | Forecasting, dependencies, validation and access rules |
+| persistence | Load a project for reading or locking and append an immutable revision |
+| persistence/entity | Hibernate mappings for projects, history, composite revision keys and notices |
+| persistence/repository | Spring Data JPA queries, pessimistic project locks, history projections and PostgreSQL outbox operations |
+| integration | Planisware HTTP client and validation of allocation snapshots |
+| config | PlannerConstants holds shared rules and defaults. PlannerSettings binds deployment settings from application.properties |
+| bootstrap | Seed sample data only when demo mode is enabled and the store is empty |
+
+Controllers delegate to services. Services own transaction boundaries. A command locks one project, checks the submitted revision, then writes the snapshot and related notices atomically. A scenario returns a detached calculation. The mail worker locks a batch with SKIP LOCKED and Hibernate flushes its status changes on commit. The frontend shares scheduling and display defaults in web/constants.ts.
+
+## Flyway migrations
+
+Docker Compose provisions the PostgreSQL database. For a standalone installation supply an existing empty database and a user with schema DDL permissions. Flyway runs before Hibernate. V1 creates the three application tables and queue index. V2 adds foreign keys and lookup indexes. Hibernate validates the schema and does not generate tables. Do not modify applied migrations. Add the next version under src/main/resources/db/migration.
+
+**Upgrading a pre-Flyway database** — Back up the existing planner database and verify DB_URL points to the intended planner schema containing projects, history and notices. For the first startup only, set ADOPT_LEGACY_SCHEMA=true. For Compose use `ADOPT_LEGACY_SCHEMA=true docker compose up --build`. The version 0 baseline allows V1 to retain existing tables and V2 to validate references. Resolve any orphaned rows if validation fails. Once migration succeeds, unset the flag and recreate the application with `docker compose up -d`. The flag is off by default to avoid adopting unrelated nonempty schemas. Fresh deployments need no flag.
+
 ## Data and scheduling
 
-PostgreSQL holds one JSONB aggregate per project plus append-only revision snapshots and an email outbox. The earlier logical ERD describes domain concepts. This implementation groups those concepts into three physical tables instead of the proposed 27 normalized tables. Project mutations take a row lock and check the client revision. History includes previous values, approved snapshots, actor and time. This storage pattern is intended for small portfolios. Establish migrations, retention, backups, access reviews and a load test before rollout.
+PostgreSQL holds one JSONB aggregate per project plus append-only revision snapshots and an email outbox. The earlier logical ERD describes domain concepts. This implementation groups those concepts into three physical tables instead of the proposed 27 normalized tables. Project mutations take a row lock and check the client revision. History includes previous values, approved snapshots, actor and time. This storage pattern is intended for small portfolios. Establish retention, backups, access reviews and a load test before rollout.
 
 The scheduler walks dependencies in service order. Each service runs phases in sequence. Independent services can overlap. A shared named resource has eight hours per working day within one project, with earlier services receiving priority. Blank manual resource keys indicate independent capacity. Weekly hours spread across five weekdays. Weekends and project holiday dates are excluded. A successor starts on the next available workday. One role per phase is supported. Split work into more phases as needed. Missing capacity beyond the five-year planning horizon yields an unavailable forecast. A blocker flag alone does not estimate its duration. Adjust effort or allocation to model it. Date cutoffs use project-local end of day. All required service finishes drive the forecast. Documentation gates control closure separately.
 
@@ -52,6 +76,9 @@ Provide one consolidated row per work ID and date with 0–8 hours. Leave and ho
 For email set DEMO=false, APP_URL, SMTP_HOST, SMTP_PORT, SMTP_FROM, SMTP_USER and SMTP_PASSWORD. STARTTLS and authentication default to enabled. Use a restricted sender and approved PMO recipients. Missing host or demo mode produces preview records only. A missed start, finish or mandatory document approval creates an exception and one initial notice per active episode. An overdue unresolved recovery action generates a daily reminder. Delivery retries every five minutes up to five attempts. The outbox shows the result. SMTP acceptance cannot guarantee inbox delivery.
 
 ## Checks
+
+Run `PLANNER_TEST_URL=jdbc:postgresql://localhost:5432/planner_test mvn test` with a disposable PostgreSQL database and DB_USER / DB_PASSWORD set. This runs an additional integration test for Flyway, Hibernate JSONB persistence, revision history and notice deduplication. The test transaction rolls back its data, while migrations remain. Without PLANNER_TEST_URL the database test is skipped. Use `python tests/revisions.py` against the isolated demo test server below to test concurrent edits and stale writes.
+
 
 `mvn test` runs the scheduling and approval tests. To reproduce additional integration checks, use a disposable database and run the following from the repository root after building.
 

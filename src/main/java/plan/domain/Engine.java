@@ -1,84 +1,99 @@
-package plan;
+package plan.domain;
 
-import com.fasterxml.jackson.databind.*;
-import com.fasterxml.jackson.databind.node.*;
-import java.time.*;
-import java.util.*;
+import static plan.config.PlannerConstants.*;
 
-class Engine {
-  static ObjectNode obj() {
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+public final class Engine {
+  private Engine() {}
+
+  public static ObjectNode obj() {
     return JsonNodeFactory.instance.objectNode();
   }
 
-  static String id() {
+  public static String id() {
     return UUID.randomUUID().toString();
   }
 
-  static String s(JsonNode n, String k) {
+  public static String s(JsonNode n, String k) {
     return n.path(k).asText("").trim();
   }
 
-  static void require(boolean ok, String why) {
+  public static void require(boolean ok, String why) {
     if (!ok) throw new IllegalArgumentException(why);
   }
 
-  static List<ObjectNode> rows(JsonNode n, String k) {
+  public static List<ObjectNode> rows(JsonNode n, String k) {
     List<ObjectNode> list = new ArrayList<>();
     for (var v : n.path(k)) list.add((ObjectNode) v);
     return list;
   }
 
-  static ObjectNode find(JsonNode n, String k, String id) {
+  public static ObjectNode find(JsonNode n, String k, String id) {
     return rows(n, k).stream()
         .filter(x -> s(x, "id").equals(id))
         .findFirst()
         .orElseThrow(() -> new IllegalArgumentException("Item no longer available"));
   }
 
-  static LocalDate today(JsonNode p) {
+  public static LocalDate today(JsonNode p) {
     return LocalDate.now(ZoneId.of(s(p, "zone")));
   }
 
-  static LocalDate date(JsonNode n, String key) {
+  public static LocalDate date(JsonNode n, String key) {
     return LocalDate.parse(s(n, key));
   }
 
-  static boolean work(LocalDate d, JsonNode p) {
-    return d.getDayOfWeek().getValue() <= 5
+  public static boolean work(LocalDate d, JsonNode p) {
+    return d.getDayOfWeek().getValue() <= WORK_DAYS
         && !Arrays.asList(s(p, "holidays").split("[, ]+")).contains(d.toString());
   }
 
-  static boolean done(JsonNode t) {
+  public static boolean done(JsonNode t) {
     return !s(t, "ended").isEmpty();
   }
 
-  static boolean active(JsonNode v) {
+  public static boolean active(JsonNode v) {
     return !v.path("archived").asBoolean();
   }
 
-  static boolean approved(JsonNode d) {
-    return s(d, "status").equals("Approved");
+  public static boolean approved(JsonNode d) {
+    return s(d, "status").equals(APPROVED);
   }
 
-  static boolean overdue(JsonNode t, String key, LocalDate now) {
+  public static boolean overdue(JsonNode t, String key, LocalDate now) {
     return !s(t, key).isEmpty() && date(t, key).isBefore(now);
   }
 
-  static boolean ready(JsonNode p) {
+  public static boolean ready(JsonNode p) {
     return p.path("confirmed").asBoolean()
         && rows(p, "docs").stream().allMatch(d -> !d.path("required").asBoolean() || approved(d));
   }
 
-  static List<ObjectNode> phases(JsonNode p) {
+  public static List<ObjectNode> phases(JsonNode p) {
     return rows(p, "services").stream()
         .filter(Engine::active)
         .flatMap(v -> rows(v, "tasks").stream())
         .toList();
   }
 
-  static int variance(LocalDate a, LocalDate b, JsonNode p) {
+  public static int variance(LocalDate a, LocalDate b, JsonNode p) {
     int sign = a.isAfter(b) ? -1 : 1, n = 0;
-    while (!a.equals(b) && n < 10000) {
+    while (!a.equals(b) && n < MAX_VARIANCE) {
       if (sign > 0) a = a.plusDays(1);
       if (work(a, p)) n++;
       if (sign < 0) a = a.minusDays(1);
@@ -86,7 +101,7 @@ class Engine {
     return sign * n;
   }
 
-  static void forecast(ObjectNode p) {
+  public static void forecast(ObjectNode p) {
     LocalDate now = today(p), start = date(p, "start"), end = null;
     Map<String, ObjectNode> tasks = new LinkedHashMap<>();
     Map<String, List<String>> needs = new HashMap<>();
@@ -126,10 +141,10 @@ class Engine {
         if (done(t)) t.put("to", s(t, "ended"));
         else if (!missing) {
           double left = t.path("remaining").asDouble();
-          for (int day = 0; day < 1826; day++) {
+          for (int day = 0; day < FORECAST_DAYS; day++) {
             var d = first.plusDays(day);
             if (!work(d, p)) continue;
-            double hrs = t.path("weekly").asDouble() / 5;
+            double hrs = t.path("weekly").asDouble() / WORK_DAYS;
             String resource = s(t, "resource");
             if (t.has("slots")) {
               var slot = t.path("slots").path(d.toString());
@@ -139,14 +154,14 @@ class Engine {
             String booking = resource + "@" + d;
             if (!resource.isBlank() && hrs > 0 && left > 0) {
               double used = booked.getOrDefault(booking, 0d);
-              if (used + hrs > 8.0001) conflicts.add(resource);
-              hrs = Math.min(hrs, Math.max(0, 8 - used));
+              if (used + hrs > DAY_HOURS + CAPACITY_TOLERANCE) conflicts.add(resource);
+              hrs = Math.min(hrs, Math.max(0, DAY_HOURS - used));
               booked.put(booking, used + Math.min(left, hrs));
             }
             if (hrs <= 0 && left > 0) continue;
             if (!t.has("from")) t.put("from", d.toString());
             left -= hrs;
-            if (left <= 0.00001) {
+            if (left <= EFFORT_TOLERANCE) {
               t.put("to", d.toString());
               break;
             }
@@ -160,23 +175,21 @@ class Engine {
         t.put(
             "status",
             done(t)
-                ? "Completed"
+                ? COMPLETED
                 : late
-                    ? "Urgent"
+                    ? URGENT
                     : !s(t, "blocker").isBlank()
-                        ? "Blocked"
+                        ? BLOCKED
                         : t.has("gap")
-                            ? "Unscheduled"
-                            : risk ? "At risk" : started ? "In progress" : "Planned");
+                            ? UNSCHEDULED
+                            : risk ? AT_RISK : started ? IN_PROGRESS : PLANNED);
       }
       require(
           before != finished.size(),
           "Circular dependency or missing predecessor. Check linked phases.");
     }
     boolean unknown = false, any = false;
-    var order =
-        List.of(
-            "Completed", "Planned", "In progress", "At risk", "Unscheduled", "Blocked", "Urgent");
+    var order = HEALTH_ORDER;
     for (var v : rows(p, "services"))
       if (active(v)) {
         int status = 0;

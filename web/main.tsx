@@ -1,3 +1,14 @@
+import {
+  phases,
+  colors,
+  DAY_MS,
+  REFRESH_MS,
+  DEFAULT_DURATION,
+  DEFAULT_EFFORT,
+  WEEKLY_HOURS,
+  DEFAULT_SCENARIO,
+  DEFAULT_ROLES,
+} from "./constants";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -69,8 +80,8 @@ const $ = (url: string, data?: any) =>
       : r.text().then((t) => (t ? JSON.parse(t) : null));
   });
 const iso = (d = new Date()) => d.toISOString().slice(0, 10);
-const add = (s, n) => iso(new Date(Date.parse(s) + 86400000 * n));
-const diff = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 86400000);
+const add = (s, n) => iso(new Date(Date.parse(s) + DAY_MS * n));
+const diff = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / DAY_MS);
 const date = (s, year = false) =>
   s
     ? new Date(s).toLocaleDateString("en-US", {
@@ -81,8 +92,6 @@ const date = (s, year = false) =>
       })
     : "—";
 const stamp = (s) => new Date(s).toLocaleString();
-const phases = ["Infrastructure", "Development", "Verification", "Deployment"];
-const colors = ["#9b87df", "#4788ee", "#16ae99", "#e9a748", "#67788c"];
 const color = (t) => colors[phases.indexOf(t.name)] || colors[4];
 const sum = (arr, key) => arr.reduce((n, a) => n + (+a[key] || 0), 0);
 const initials = (s) =>
@@ -126,7 +135,7 @@ function App() {
     [filter, H] = useState("All services"),
     [zoom, Z] = useState("Weeks"),
     [scenario, R] = useState<any>(),
-    [mockMode, setMockMode] = useState("standard"),
+    [mockMode, setMockMode] = useState(DEFAULT_SCENARIO),
     [kind, K] = useState("All"),
     [expanded, A] = useState("");
   const p = projects.find((x) => x.id === selected) || projects[0],
@@ -135,7 +144,7 @@ function App() {
     write = p?.editable && p.state !== "Complete",
     viewer = u.role === "Leadership" || p?.state === "Complete";
   useEffect(
-    () => setMockMode(p?.mockScenario || "standard"),
+    () => setMockMode(p?.mockScenario || DEFAULT_SCENARIO),
     [p?.id, p?.mockScenario],
   );
   const services = (p?.services || []).filter((x) => !x.archived),
@@ -169,7 +178,7 @@ function App() {
   }, []);
   useEffect(() => {
     if (!modal && session) {
-      let timer = setInterval(refresh, 60000);
+      let timer = setInterval(refresh, REFRESH_MS);
       return () => clearInterval(timer);
     }
   }, [modal, !!session]);
@@ -299,9 +308,13 @@ function App() {
     );
   }
   function project() {
+    const now = new Date();
+    const localDay = iso(
+      new Date(now.getTime() - now.getTimezoneOffset() * 60_000),
+    );
     show("New project", {
-      start: iso(),
-      target: add(iso(), 42),
+      start: localDay,
+      target: add(localDay, DEFAULT_DURATION),
       zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       pm: u.name,
     });
@@ -312,10 +325,10 @@ function App() {
       required: true,
       tasks: phases.map((name, i) => ({
         name,
-        role: ["Cloud", "Engineering", "QA", "Release"][i],
-        weekly: 40,
-        estimate: [8, 40, 16, 8][i],
-        remaining: [8, 40, 16, 8][i],
+        role: DEFAULT_ROLES[i],
+        weekly: WEEKLY_HOURS,
+        estimate: DEFAULT_EFFORT[i],
+        remaining: DEFAULT_EFFORT[i],
       })),
     });
   }
@@ -699,11 +712,19 @@ function App() {
                 </span>
                 <Bar
                   n={actual}
-                  total={Math.max(40, actual, Math.min(40, t.remaining))}
-                  c={actual < Math.min(40, t.remaining) ? "#dc9442" : "#15a68f"}
+                  total={Math.max(
+                    WEEKLY_HOURS,
+                    actual,
+                    Math.min(WEEKLY_HOURS, t.remaining),
+                  )}
+                  c={
+                    actual < Math.min(WEEKLY_HOURS, t.remaining)
+                      ? "#dc9442"
+                      : "#15a68f"
+                  }
                 />
                 <strong>
-                  {actual} / {Math.min(40, t.remaining)}
+                  {actual} / {Math.min(WEEKLY_HOURS, t.remaining)}
                 </strong>
               </div>
             ))}
@@ -945,7 +966,7 @@ function App() {
                 {
                   name: "Release gate",
                   role: "PM",
-                  weekly: 40,
+                  weekly: WEEKLY_HOURS,
                   estimate: 1,
                   remaining: 1,
                 },
@@ -1399,7 +1420,11 @@ function App() {
           <div className="buttons">
             {write && (
               <>
-                <button onClick={() => show("Test capacity", { weekly: 40 })}>
+                <button
+                  onClick={() =>
+                    show("Test capacity", { weekly: WEEKLY_HOURS })
+                  }
+                >
                   Test capacity
                 </button>
                 {p.state !== "Submitted" && (

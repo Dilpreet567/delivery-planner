@@ -1,7 +1,7 @@
 package plan;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static plan.Engine.*;
+import static plan.domain.Engine.*;
 
 import com.fasterxml.jackson.databind.node.*;
 import java.time.*;
@@ -74,7 +74,7 @@ class EngineTest {
   void baselineIsFrozen() {
     p.put("introduction", "Test").put("outcome", "Launch").put("sponsor", "Ops");
     forecast(p);
-    App.baseline(p, new App.User("PMO", "PMO"), "approved");
+    plan.domain.ProjectRules.baseline(p, new plan.domain.User("PMO", "PMO"), "approved");
     t.put("weekly", 10);
     forecast(p);
     assertNotEquals(s(p, "forecast"), s(p, "baseline"));
